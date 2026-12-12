@@ -247,8 +247,8 @@ const withTimeout=(p,ms)=>Promise.race([p,new Promise((_,rej)=>setTimeout(()=>re
 
 /* ---------- data ---------- */
 const KEY='slowburn.v1';
-const META_KEYS=['mode','pace','up','down','ready','dropRest','dropPct','lo','hi','tlo','thi','lag','sound','tick','vibrate','ex','plans','feels','tomb','libV'];
-const LIB_V=3;
+const META_KEYS=['mode','pace','up','down','ready','dropRest','dropPct','lo','hi','tlo','thi','lag','sound','tick','vibrate','ex','plans','feels','tomb','libV','setV'];
+const LIB_V=3, SET_V=2;   /* SET_V 2: countdown 4 s, drop set starts right away */
 const DEF_EX=[
   {id:'leg-press',name:'Leg Press',g:'lower',step:10},
   {id:'leg-ext',name:'Leg Extension',g:'lower',step:5},
@@ -271,7 +271,7 @@ const DEF_PLANS=[
 const GROUPS=[['upper','Upper body'],['lower','Lower body'],['core','Core']];
 
 function freshState(){
-  return {v:1,libV:LIB_V,mode:'full',pace:'std',up:4,down:4,ready:10,dropRest:10,dropPct:20,lo:6,hi:10,tlo:60,thi:90,lag:1,sound:true,tick:true,vibrate:true,
+  return {v:1,libV:LIB_V,setV:SET_V,mode:'full',pace:'std',up:4,down:4,ready:4,dropRest:0,dropPct:20,lo:6,hi:10,tlo:60,thi:90,lag:1,sound:true,tick:true,vibrate:true,
     ex:DEF_EX.map(x=>({...x})),plans:DEF_PLANS.map(p=>({...p,ex:p.ex.slice()})),feels:{},tomb:{},
     logs:[],draft:null,demo:false,lastBackup:0,metaU:0};
 }
@@ -306,6 +306,7 @@ function sanitizeMeta(p){
   if(!p||typeof p!=='object') return o;
   if(p.mode==='full'||p.mode==='split') o.mode=p.mode;
   if(p.libV===LIB_V) o.libV=LIB_V;
+  if(p.setV===SET_V) o.setV=SET_V;
   if(['fast','std','slow'].includes(p.pace)) o.pace=p.pace;
   const n=(k,lo,hi)=>{ if(p[k]!=null){const v=Math.round(num(p[k],NaN)); if(Number.isFinite(v)) o[k]=clamp(v,lo,hi);} };
   n('up',1,20);n('down',1,20);n('ready',0,30);n('dropRest',0,60);n('dropPct',5,50);n('lo',1,30);n('hi',2,40);n('tlo',10,300);n('thi',15,400);n('lag',0,5);
@@ -330,6 +331,7 @@ function build(p){
   s.logs=(Array.isArray(p.logs)?p.logs:[]).map(cleanEntry).filter(Boolean).slice(0,6000);
   s.draft=cleanDraft(p.draft); s.demo=!!p.demo&&s.logs.some(e=>e.demo);
   s.lastBackup=num(p.lastBackup,0); s.metaU=num(p.metaU,0);
+  if(p.setV!==SET_V){ s.ready=4; s.dropRest=0; s.setV=SET_V; s.metaU=Date.now(); }
   if(p.libV!==LIB_V){
     /* older machine list: switch to the current one, keep ids so history still matches */
     if(p.libV!==2) s.ex=DEF_EX.map(x=>({...x}));   /* version 2 already had the 12 machines, so keep any step sizes edited since */
@@ -431,7 +433,7 @@ function mergeEntries(list,force){
 }
 function adoptMeta(src,theirsNewer){
   const m=sanitizeMeta(src);
-  if(theirsNewer&&m.libV!==LIB_V){ theirsNewer=false; S.metaU=Date.now(); }
+  if(theirsNewer&&(m.libV!==LIB_V||m.setV!==SET_V)){ theirsNewer=false; S.metaU=Date.now(); }
   if(m.tomb){ for(const k in m.tomb){ if(!S.tomb[k]||m.tomb[k]>S.tomb[k]) S.tomb[k]=m.tomb[k]; } S.logs=S.logs.filter(e=>!(S.tomb[e.id]&&S.tomb[e.id]>=e.u)); }
   if(m.feels){ S.feels=theirsNewer?Object.assign({},S.feels,m.feels):Object.assign({},m.feels,S.feels); }
   if(theirsNewer){ META_KEYS.forEach(k=>{ if(k!=='tomb'&&k!=='feels'&&m[k]!==undefined) S[k]=m[k]; }); if(S.hi<=S.lo) S.hi=S.lo+1; if(S.thi<=S.tlo) S.thi=S.tlo+5; }
@@ -734,7 +736,7 @@ function openRunner(exId){
     } else {
       const l=run.sets[run.sets.length-1];
       kids.push(h('div',{class:'recbox'},h('div',{class:'r'},h('span',{text:'Drop the pin'}),h('b',{text:'about '+S.dropPct+'% lighter'})),
-        h('p',{text:'Last set: '+fmtW(l.w)+' lb for '+fmtT(l.s)+'. Change the weight fast, then start. You get '+S.dropRest+' seconds.'})));
+        h('p',{text:'Last set: '+fmtW(l.w)+' lb for '+fmtT(l.s)+'. Change the weight, then tap Start. '+(S.dropRest>0?'You get '+S.dropRest+' seconds.':'The drop set starts right away.')})));
     }
     kids.push(h('div',{class:'lab',text:'Weight'}));
     const inp=h('input',{type:'text',inputmode:'decimal','aria-label':'Weight in pounds',autocomplete:'off',value:run.weight?fmtW(run.weight):'',placeholder:'0'});
@@ -1042,7 +1044,7 @@ function cloudText(){
 function viewSettings(){
   const out=[h('header',{class:'lt'},h('h1',{text:'Settings'}),h('p',{text:'Cadence, progression and data'}))];
   out.push(h('div',{class:'sec-h',text:'Rep cadence'}));
-  out.push(h('div',{class:'group'},stepRow('Up','up',1,20,'sec'),stepRow('Down','down',1,20,'sec'),stepRow('Countdown','ready',0,30,'sec','Seconds before a working set starts'),stepRow('Drop rest','dropRest',0,60,'sec','Time to move the pin before a drop set'),
+  out.push(h('div',{class:'group'},stepRow('Up','up',1,20,'sec'),stepRow('Down','down',1,20,'sec'),stepRow('Countdown','ready',0,30,'sec','Seconds before a working set starts'),stepRow('Drop set countdown','dropRest',0,60,'sec','Seconds after you tap Start. 0 starts right away'),
     toggleRow('Beeps','sound',v=>{if(v){ensureAudio();beep(880,.15,.3);}}),toggleRow('Tick every second','tick'),toggleRow('Vibrate','vibrate',v=>{if(v)buzz([60]);})));
   out.push(h('div',{class:'sec-f',text:'iPhone browsers do not vibrate. Beeps follow your ringer switch.'}));
   out.push(h('div',{class:'sec-h',text:'Progression'}));
